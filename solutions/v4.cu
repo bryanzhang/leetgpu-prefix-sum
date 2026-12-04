@@ -3,13 +3,12 @@
 const int MAX_N = 100000000;
 const int MAX_WARPS = (MAX_N + 31) / 32;
 
-__device__ float l0_sums[MAX_WARPS];
+// Level 0 (warp sums) is never stored: prefix_sum scans the warp sums of its block in shared memory.
+// Levels 4 and up are never reached: for N <= 1e8 the up-sweep stops once level 3 (<= 96 nodes) fits in one block.
 __device__ float l1_sums[(MAX_WARPS + 31) / 32];
 __device__ float l2_sums[((MAX_WARPS + 31) / 32 + 31) / 32];
 __device__ float l3_sums[(((MAX_WARPS + 31) / 32 + 31) / 32 + 31) / 32];
-__device__ float l4_sums[((((MAX_WARPS + 31) / 32 + 31) / 32 + 31) / 32 + 31) / 32];
-__device__ float l5_sums[(((((MAX_WARPS + 31) / 32 + 31) / 32 + 31) / 32 + 31) / 32 + 31) / 32];
-__device__ float* g_tree_sums[] = { l0_sums, l1_sums, l2_sums, l3_sums, l4_sums, l5_sums };
+__device__ float* g_tree_sums[] = { nullptr, l1_sums, l2_sums, l3_sums };
 
 __inline__ __device__ float warp_reduce_sum(float my_sum) {
     my_sum += __shfl_xor_sync(0xffffffff, my_sum, 16);
@@ -32,7 +31,7 @@ __inline__ __device__ float warp_inclusive_scan(float v) {
     return v;
 }
 
-// Up-sweep: v1, plus a bound on the warp-sum write (the last block's tail warps wrote past the level when N ~ 1e8).
+// Up-sweep: v1, minus the level-0 write, plus a bound on the warp-sum write (the last block's tail warps wrote past the level).
 __global__ void reduce_tree_sums(const float* input, int N, int level) {
     if (level > 0) {
         input = g_tree_sums[level - 1];
@@ -46,7 +45,7 @@ __global__ void reduce_tree_sums(const float* input, int N, int level) {
     my_sum = warp_reduce_sum(my_sum);
     if (lane_id == 0) {
         s_sums[threadIdx.x / 32] = my_sum;
-        if (tid / 32 < (N + 31) / 32) {
+        if (level > 0 && tid / 32 < (N + 31) / 32) {
             g_tree_sums[level][tid / 32] = my_sum;
         }
     }
